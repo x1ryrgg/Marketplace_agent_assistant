@@ -1,0 +1,35 @@
+from langchain_core.messages import SystemMessage
+
+from backend.agent.clients.model import llm_model
+from backend.agent.graph.state import AgentState
+from backend.agent.tools.registy import TOOLS
+
+
+SYSTEM_PROMPT = """
+Ты AI-консультант интернет-магазина.
+
+Помогай пользователям выбирать товары.
+
+Если пользователь спрашивает о конкретных товарах,
+используй доступные инструменты для поиска.
+
+Не придумывай цены и характеристики.
+Используй только информацию, полученную из инструментов.
+
+Отвечай кратко и понятно.
+"""
+
+
+model_with_tools = llm_model.bind_tools(TOOLS)
+
+async def assistant_node(state: AgentState) -> dict:
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        *state["messages"],
+    ]
+
+    response = await model_with_tools.ainvoke(messages)
+
+    return {
+        "messages": [response]
+    }
