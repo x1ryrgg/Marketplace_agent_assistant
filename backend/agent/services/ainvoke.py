@@ -1,4 +1,5 @@
 from langchain_core.messages import HumanMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 
@@ -11,7 +12,7 @@ async def invoke_agent(
     message: str,
     session_factory: async_sessionmaker[AsyncSession]
 ):
-    config = {
+    config: RunnableConfig = {
         "configurable": {
             "thread_id": str(conversation_id),
         },

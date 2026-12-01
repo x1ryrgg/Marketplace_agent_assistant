@@ -1,10 +1,12 @@
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, AsyncEngine, AsyncConnection, create_async_engine, async_sessionmaker
+from sqlalchemy import text
+
 from backend.core.config import config_settings
 
 
 DATABASE_URL = config_settings.DATABASE_URL
 
-engine = create_async_engine(
+engine: AsyncEngine = create_async_engine(
     DATABASE_URL,
     echo=False,
     future=True,

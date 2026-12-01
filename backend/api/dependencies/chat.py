@@ -31,5 +31,3 @@ async def check_count_user_conversations(user_id: int, db: AsyncSession, limit =
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Limit is {limit} conversations."
         )
-
-

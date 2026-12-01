@@ -1,8 +1,9 @@
 from .base import Base
 from .user import User
-from .chat import Conversation, Message, MessageRole
+from .chat import Conversation, Message, MessageRole, ChatRequestStatus, ChatRequest
 from .product import Product, Category, Feature
 
 __all__ = ["Base", "User", "Conversation",
            "Message", "Product", "Category",
-           "Feature", "MessageRole"]
+           "Feature", "MessageRole", "ChatRequestStatus",
+           "ChatRequest"]

@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime
 from typing import Optional, Annotated
 
@@ -44,6 +45,7 @@ class DetailConversationResponse(BaseModel):
 
 
 class SendMessageRequest(BaseModel):
+    request_id: uuid.UUID
     content: str = Field(min_length=1)
 
 

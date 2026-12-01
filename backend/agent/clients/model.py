@@ -11,4 +11,5 @@ llm_model = ChatOpenAI(
     temperature=0,
     timeout=30,
     max_retries=3,
+    streaming=True, # позволяет модели выдавать генерируемый текст частями
 )
