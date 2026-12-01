@@ -92,11 +92,7 @@ async def update_conversation_view(
     )
 
 
-@router.post(
-    "/{conversation_id}/messages",
-    response_model=SendMessageResponse,
-    status_code=status.HTTP_200_OK,
-)
+@router.post("/{conversation_id}/messages", response_model=SendMessageResponse, status_code=status.HTTP_200_OK)
 async def send_message_view(
     conversation_id: int,
     message_in: SendMessageRequest,

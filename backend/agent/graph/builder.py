@@ -77,39 +77,20 @@ if __name__ == "__main__":
             message = HumanMessage(content="")
 
             try:
-                # result = await graph.ainvoke(
-                #     input={"messages": [first_message]},
-                #     context=context,
-                #     config=config,
-                #     )
-                #
-                # for message in result["messages"]:
-                #     print(f"\n{message.type}:")
-                #     print(message.content)
-                #
-                #     if getattr(message, "tool_calls", None):
-                #         print("Tool calls:", message.tool_calls)
-                #
-                # result = await graph.ainvoke(
-                #     input={"messages": [second_message]},
-                #     context=context,
-                #     config=config,
-                # )
-                #
-                # for message in result["messages"]:
-                #     print(f"\n{message.type}:")
-                #     print(message.content)
-                #
-                #     if getattr(message, "tool_calls", None):
-                #         print("Tool calls:", message.tool_calls)
+                config = {
+                    "configurable": {
+                        "thread_id": "1",
+                    }
+                }
 
                 snapshot = await graph.aget_state(config)
 
-                print("\nСохранённое состояние:")
-                print(snapshot.values)
-
-                print("\nСледующий узел:")
-                print(snapshot.next)
+                for index, message in enumerate(snapshot.values["messages"]):
+                    print(
+                        index,
+                        type(message).__name__,
+                        repr(message.content),
+                    )
             except GraphRecursionError:
                 logger.exception(
                     "AI-агент превысил лимит шагов выполнения"
