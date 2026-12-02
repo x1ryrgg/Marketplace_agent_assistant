@@ -10,6 +10,7 @@ from backend.agent.graph.state import AgentContext
 async def stream_agent(
     graph: CompiledStateGraph,
     conversation_id: int,
+    request_id: int,
     message: str,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> AsyncIterator[str]:
@@ -24,7 +25,10 @@ async def stream_agent(
     async for chunk, metadata in graph.astream(
         {
             "messages": [
-                HumanMessage(content=message),
+                HumanMessage(
+                    id=str(request_id),
+                    content=message
+                ),
             ],
         },
         config=config,

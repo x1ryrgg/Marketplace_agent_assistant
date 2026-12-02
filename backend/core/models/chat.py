@@ -161,6 +161,11 @@ class ChatRequest(Base):
         nullable=False,
     )
 
+    processing_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
     conversation: Mapped["Conversation"] = relationship(
         back_populates="chat_requests",
     )

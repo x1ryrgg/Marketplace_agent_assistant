@@ -27,7 +27,7 @@ from backend.api.crud.conversation import (create_conversation,
                                            delete_conversation,
                                            update_conversation)
 from backend.api.crud.chat_requst import (get_chat_request, create_chat_request,
-                                          complete_chat_request, fail_chat_request, finish_chat_request)
+                                          fail_chat_request, finish_chat_request)
 
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -110,6 +110,7 @@ async def send_message_view(
     db: AsyncSession = Depends(get_db),
     graph: CompiledStateGraph = Depends(get_agent_graph),
 ):
+    # 1. Проверяем принадлежность диалога пользователю.
     conversation = await get_conversation(
         conversation_id=conversation_id,
         user_id=user.id,
@@ -117,14 +118,24 @@ async def send_message_view(
         is_admin=user.is_admin,
     )
 
-    conversation.updated_at = func.now()
-    await db.commit()
-
-    await create_message(
+    # 2. Получаем Advisory Lock.
+    lock_connection = await acquire_conversation_lock(
+        engine=engine,
         conversation_id=conversation_id,
-        role=MessageRole.USER,
+    )
+    if lock_connection is None:
+        raise HTTPException(
+            status_code=409,
+            detail="This conversation is already processing a message.",
+        )
+
+    conversation.updated_at = func.now()
+
+    chat_request = await create_chat_request(
+        conversation_id=conversation_id,
+        request_id=message_in.request_id,
         content=message_in.content,
-        db=db,
+        db=db
     )
 
     try:
@@ -146,11 +157,15 @@ async def send_message_view(
             detail="AI agent is temporarily unavailable.",
         )
 
-    assistant_message = await create_message(
-        conversation_id=conversation_id,
-        role=MessageRole.ASSISTANT,
+    assistant_message = await finish_chat_request(
+        chat_request_id=chat_request.id,
         content=assistant_content,
         db=db,
+    )
+
+    await release_conversation_lock(
+        connection=lock_connection,
+        conversation_id=conversation_id,
     )
 
     return SendMessageResponse(
@@ -164,8 +179,6 @@ def sse_event(event: str, data: dict) -> str:
         f"event: {event}\n"
         f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
     )
-
-
 
 @router.post("/{conversation_id}/messages/stream")
 async def stream_message_view(
@@ -207,7 +220,7 @@ async def stream_message_view(
 
         if existing_request:
             # Запрещаем использовать один UUID с разными сообщениями.
-            if existing_request.user_message.content != message_in.content:
+            if existing_request.user_message.content.strip() != message_in.content.strip():
                 raise HTTPException(
                     status_code=409,
                     detail="request_id was already used with different content.",
@@ -313,6 +326,7 @@ async def stream_message_view(
             async for token in stream_agent(
                 graph=graph,
                 conversation_id=conversation_id,
+                request_id=chat_request_id,
                 message=message_in.content,
                 session_factory=async_session_maker,
             ):

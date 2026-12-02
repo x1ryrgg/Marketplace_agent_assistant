@@ -2,7 +2,6 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph import StateGraph, START, END
 from langchain_core.messages import HumanMessage
 from langgraph.prebuilt import ToolNode, tools_condition
-from langgraph.checkpoint.memory import InMemorySaver
 
 from backend.agent.graph.state import AgentState, AgentContext
 from backend.agent.graph.nodes import assistant_node
@@ -79,7 +78,7 @@ if __name__ == "__main__":
             try:
                 config = {
                     "configurable": {
-                        "thread_id": "1",
+                        "thread_id": "3",
                     }
                 }
 
