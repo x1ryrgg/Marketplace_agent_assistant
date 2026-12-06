@@ -7,6 +7,8 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 
 class ConfigSettings(BaseSettings):
     DATABASE_URL: str
+    CELERY_BROKER_URL: str
+    CELERY_RESULT_BACKEND: str
 
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env",

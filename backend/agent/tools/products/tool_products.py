@@ -1,3 +1,5 @@
+from typing import Any
+
 from langchain.tools import tool, ToolRuntime
 from backend.agent.tools.products.repository import ProductRepository
 
@@ -11,7 +13,7 @@ async def search_products(
     max_price: int | None = None,
     *,
     runtime: ToolRuntime[AgentContext]
-) -> list[dict]:
+) -> list[dict] | str:
     """
     Ищет товары в каталоге интернет-магазина по заданным критериям.
 
@@ -38,6 +40,13 @@ async def search_products(
             brand=brand,
             max_price=max_price,
         )
+
+        if not products:
+            return {
+                "found": False,
+                "products": [],
+                "message": "По заданным критериям товары не найдены.",
+            }
 
         return [
             {

@@ -1,14 +1,16 @@
 from celery import Celery
 from celery.schedules import crontab
 
+from backend.core.config import config_settings
+
 # poetry run celery -A backend.core.celery_app worker --loglevel=info --pool=solo
 # poetry run celery -A backend.core.celery_app flower
 # poetry run celery -A backend.core.celery_app beat --loglevel=info
 
 app = Celery(
     "marketplace_agent",
-    broker="redis://localhost:6379/0",
-    backend="redis://localhost:6379/0",
+    broker=config_settings.CELERY_BROKER_URL,
+    backend=config_settings.CELERY_RESULT_BACKEND,
     include=['backend.agent.tasks']
 )
 

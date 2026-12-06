@@ -1,0 +1,102 @@
+name: marketplace-agent-assistant
+
+x-backend: &backend
+  image: marketplace-agent-backend
+  env_file:
+    - .env
+  environment:
+    # Внутренние адреса Docker-сети
+    DATABASE_URL: ${DATABASE_URL}
+    DATABASE_LANGGRAPH_URL: ${DATABASE_LANGGRAPH_URL}
+
+    CELERY_BROKER_URL: redis://redis:6379/0
+    CELERY_RESULT_BACKEND: redis://redis:6379/1
+
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    <<: *backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: [ "api" ]
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    <<: *backend
+    command: ["worker"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      DATABASE_LANGGRAPH_URL: ${DATABASE_LANGGRAPH_URL}
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  beat:
+    <<: *backend
+    command: ["beat"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      DATABASE_LANGGRAPH_URL: ${DATABASE_LANGGRAPH_URL}
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+    volumes:
+      - celerybeat_data:/var/lib/celery
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  flower:
+    <<: *backend
+    command: ["flower"]
+    profiles:
+      - tools
+    ports:
+      - "127.0.0.1:5555:5555"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  celerybeat_data:
