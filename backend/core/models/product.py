@@ -27,6 +27,9 @@ product_features = Table(
 class Category(Base):
     __tablename__ = "categories"
 
+    def __repr__(self):
+        return f"<Category: {self.name}>"
+
     id: Mapped[int] = mapped_column(
         primary_key=True,
         index=True,

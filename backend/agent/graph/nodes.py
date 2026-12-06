@@ -2,7 +2,6 @@ from langchain_core.messages import SystemMessage
 
 from backend.agent.clients.model import llm_model
 from backend.agent.graph.state import AgentState
-from backend.agent.tools.registy import TOOLS
 
 
 SYSTEM_PROMPT = """
@@ -20,16 +19,19 @@ SYSTEM_PROMPT = """
 """
 
 
-model_with_tools = llm_model.bind_tools(TOOLS)
+def make_assistant_node(tools: list):
+    model_with_tools = llm_model.bind_tools(tools)
 
-async def assistant_node(state: AgentState) -> dict:
-    messages = [
-        SystemMessage(content=SYSTEM_PROMPT),
-        *state["messages"],
-    ]
+    async def assistant_node(state: AgentState) -> dict:
+        messages = [
+            SystemMessage(content=SYSTEM_PROMPT),
+            *state["messages"],
+        ]
 
-    response = await model_with_tools.ainvoke(messages)
+        response = await model_with_tools.ainvoke(messages)
 
-    return {
-        "messages": [response]
-    }
+        return {
+            "messages": [response]
+        }
+
+    return assistant_node
