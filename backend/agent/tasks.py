@@ -1,53 +1,177 @@
 import asyncio
+import json
+from redis import asyncio as aioredis
 
-from backend.api.crud.chat_requst import get_expired_chat_requests
-from backend.agent.recovery import recover_chat_request
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
+from backend.agent.locks import release_conversation_lock, acquire_conversation_lock
+from backend.agent.services.streaming import stream_agent
+from backend.agent.services.thread_repair import rollback_request
+from backend.agent.tools.registy import get_tools
+from backend.api.crud.chat_requst import finish_chat_request, fail_chat_request, get_expired_chat_requests_ids, \
+    claim_expired_chat_request
 from backend.agent.graph.builder import build_graph
+from backend.api.schemas.chat import MessageResponse
 from backend.core.config import agent_settings
-from backend.core.celery_app import app
-from backend.core.database import engine
+from celery import shared_task
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
+from backend.core.logging_settings import logger
+from backend.core.models import ChatRequestStatus, ChatRequest
+from backend.core.worker_db import make_engine_and_sessions
+from backend.agent.constants import MAX_ATTEMPTS, STREAM_KEY, STREAM_TTL, GENERATION_TIMEOUT
 
-async def _recover_chat_request_async(
-    chat_request_id: int,
-) -> bool:
+
+@shared_task(
+    name="chat.generate_reply",
+    acks_late=True,
+    reject_on_worker_lost=True,
+    time_limit=180,          # жёсткий предел < PROCESSING_LEASE (300 с)
+)
+def generate_reply(chat_request_id: int) -> None:
+    asyncio.run(_generate(chat_request_id))
+
+
+async def _generate(chat_request_id: int) -> None:
+    engine, session_factory = make_engine_and_sessions()
+    redis = aioredis.from_url(agent_settings.REDIS_STREAMS_URL, decode_responses=True)
+    try:
+        await _generate_inner(chat_request_id, engine, session_factory, redis)
+    finally:
+        await redis.aclose()
+        await engine.dispose()
+
+
+async def _generate_inner(chat_request_id, engine, session_factory, redis) -> None:
+    stream_key = STREAM_KEY.format(chat_request_id)
+
+    async def emit(event: str, data: dict) -> None:
+        await redis.xadd(
+            stream_key,
+            {"event": event, "data": json.dumps(data, ensure_ascii=False)},
+        )
+
+    async with session_factory() as db:
+        chat_request = (
+            await db.execute(
+                select(ChatRequest)
+                .options(selectinload(ChatRequest.user_message))
+                .where(ChatRequest.id == chat_request_id)
+            )
+        ).scalar_one_or_none()
+
+    # Дубликат доставки или запрос уже обработан.
+    if chat_request is None or chat_request.status != ChatRequestStatus.PROCESSING:
+        return
+
+    conversation_id = chat_request.conversation_id
+    content = chat_request.user_message.content
+    attempts = chat_request.attempts
+
+    lock = await acquire_conversation_lock(engine=engine, conversation_id=conversation_id)
+    if lock is None:
+        return  # этот запрос уже исполняется другим воркером
+
+    async with session_factory() as db:
+        tools = await get_tools(db)
+
     try:
         async with AsyncPostgresSaver.from_conn_string(
-                agent_settings.DATABASE_LANGGRAPH_URL,
+            agent_settings.DATABASE_LANGGRAPH_URL
         ) as checkpointer:
-            graph = build_graph(checkpointer=checkpointer)
-
-            return await recover_chat_request(
-                chat_request_id=chat_request_id,
-                graph=graph,
+            graph = build_graph(
+                checkpointer=checkpointer,
+                tools=tools,
             )
+
+            final: tuple[str, dict]
+            failed = True
+            try:
+                # Хвост предыдущей (упавшей) попытки, если он есть.
+                await rollback_request(graph, conversation_id, chat_request_id)
+
+                if attempts > MAX_ATTEMPTS:
+                    raise RuntimeError(f"Too many attempts: {attempts}")
+
+                # Клиент по этому событию сбрасывает накопленный текст.
+                await emit("start", {})
+
+                full_response = ""
+                async with asyncio.timeout(GENERATION_TIMEOUT):
+                    async for token in stream_agent(
+                        graph=graph,
+                        conversation_id=conversation_id,
+                        request_id=chat_request_id,
+                        message=content,
+                        session_factory=session_factory,
+                    ):
+                        full_response += token
+                        await emit("token", {"content": token})
+
+                if not full_response.strip():
+                    raise RuntimeError("AI agent returned an empty response")
+
+                async with session_factory() as db:
+                    assistant_message = await finish_chat_request(
+                        chat_request_id=chat_request_id, content=full_response, db=db,
+                    )
+                    response = MessageResponse.model_validate(assistant_message)
+
+                failed = False
+                final = (
+                    "done",
+                    {
+                        "conversation_id": conversation_id,
+                        "message": response.model_dump(mode="json"),
+                    },
+                )
+
+            except Exception:
+                logger.exception("Generation failed. chat_request_id=%s", chat_request_id)
+                final = ("error", {"detail": "AI agent is temporarily unavailable."})
+
+            if failed:
+                try:
+                    await rollback_request(graph, conversation_id, chat_request_id)
+                except Exception:
+                    logger.exception("Rollback failed. chat_request_id=%s", chat_request_id)
+                async with session_factory() as db:
+                    await fail_chat_request(chat_request_id=chat_request_id, db=db)
+
+            await emit(*final)
+            await redis.expire(stream_key, STREAM_TTL)
     finally:
-        await engine.dispose()
+        await release_conversation_lock(lock, conversation_id)
 
 
-async def get_expired_chat_request_ids_async() -> list[int]:
+@shared_task(name="chat.recover_stuck")
+def recover_stuck_scheduler() -> int:
+    return asyncio.run(_recover_stuck())
+
+
+async def _recover_stuck() -> int:
+    engine, session_factory = make_engine_and_sessions()
     try:
-        chat_requests = await get_expired_chat_requests()
+        async with session_factory() as db:
+            ids = await get_expired_chat_requests_ids(db=db)
 
-        return [chat_request.id for chat_request in chat_requests]
+        restarted = 0
+        for request_id in ids:
+            async with session_factory() as db:
+                attempts = await claim_expired_chat_request(
+                    chat_request_id=request_id, db=db,
+                )
+            if attempts is not None:  # None: запрос уже забрал другой
+                generate_reply.delay(request_id)
+                restarted += 1
+        return restarted
     finally:
         await engine.dispose()
 
 
-@app.task(name="marketplace_agent.recover_chat_request")
-def recover_chat_request_task(chat_request_id: int) -> bool:
-    return asyncio.run(
-        _recover_chat_request_async(chat_request_id),
-        loop_factory=asyncio.SelectorEventLoop,
-    )
+if __name__ == "__main__":
+    from backend.core.celery_app import app
 
-@app.task(name="marketplace_agent.enqueue_expired_chat_requests")
-def enqueue_expired_chat_requests():
-    chat_request_ids = asyncio.run(
-        get_expired_chat_request_ids_async()
-    )
-
-    for chat_request_id in chat_request_ids:
-        recover_chat_request_task.delay(chat_request_id)
+    print(app.conf.broker_url)

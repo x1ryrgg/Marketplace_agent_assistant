@@ -1,6 +1,7 @@
 from langchain_core.messages import SystemMessage
 
 from backend.agent.clients.model import llm_model
+from backend.agent.graph.sanitize import sanitize_messages
 from backend.agent.graph.state import AgentState
 
 
@@ -25,7 +26,7 @@ def make_assistant_node(tools: list):
     async def assistant_node(state: AgentState) -> dict:
         messages = [
             SystemMessage(content=SYSTEM_PROMPT),
-            *state["messages"],
+            *sanitize_messages(state["messages"]),
         ]
 
         response = await model_with_tools.ainvoke(messages)

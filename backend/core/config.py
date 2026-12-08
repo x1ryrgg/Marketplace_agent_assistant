@@ -24,6 +24,7 @@ class AgentSettings(BaseSettings):
     YANDEX_FOLDER_ID: str
     DATABASE_LANGGRAPH_URL: str
     VECTOR_DB_URL: str
+    REDIS_STREAMS_URL: str
 
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env",

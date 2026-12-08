@@ -106,12 +106,11 @@ async def finish_chat_request(chat_request_id: int, content: str, db: AsyncSessi
         raise
 
 
-async def get_expired_chat_requests(limit: int = 50) -> list[ChatRequest]:
-    async with async_session_maker() as db:
+async def get_expired_chat_requests_ids(db: AsyncSession, limit: int = 50) -> list[int]:
         stmt = (
-            select(ChatRequest)
+            select(ChatRequest.id)
             .where(
-                ChatRequest.status == "processing",
+                ChatRequest.status == ChatRequestStatus.PROCESSING,
                 ChatRequest.processing_until.is_not(None),
                 ChatRequest.processing_until < func.now(),
             )
@@ -124,37 +123,24 @@ async def get_expired_chat_requests(limit: int = 50) -> list[ChatRequest]:
         return list(result.scalars().all())
 
 
-async def claim_expired_chat_request(
-    chat_request_id: int,
-    db: AsyncSession,
-) -> bool:
-    """ атомарно захватывает просроченную заявку """
-    processing_until = datetime.now(UTC) + RECOVERY_LEASE
-
-    stmt = (
+async def claim_expired_chat_request(chat_request_id: int, db: AsyncSession) -> int | None:
+    """ атомарно захватывает просроченную заявку и возвращает номер попытки """
+    now = datetime.now(UTC)
+    result = await db.execute(
         update(ChatRequest)
         .where(
             ChatRequest.id == chat_request_id,
-            ChatRequest.status == "processing",
-            ChatRequest.processing_until.is_not(None),
-            ChatRequest.processing_until < func.now(),
+            ChatRequest.status == ChatRequestStatus.PROCESSING,
+            ChatRequest.processing_until < now,
         )
-        .values(processing_until=processing_until)
+        .values(
+            processing_until=now + PROCESSING_LEASE,
+            attempts=ChatRequest.attempts + 1,
+        )
+        .returning(ChatRequest.attempts)
     )
+    attempts = result.scalar_one_or_none()
 
-    result = await db.execute(stmt)
     await db.commit()
+    return attempts
 
-    return result.rowcount == 1
-
-
-if __name__ == "__main__":
-    import asyncio
-
-    async def main():
-        results = await get_expired_chat_requests()
-
-        for r in results:
-            print(f"id={r.id}, status={r.status}, processing_until={r.processing_until}, conversation_id={r.conversation_id}")
-
-    asyncio.run(main())

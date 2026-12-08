@@ -30,8 +30,6 @@ async def create_conversation(
         await db.rollback()
         raise
 
-    return conversation
-
 
 async def get_user_conversations(user_id: int, db: AsyncSession,) -> list[Conversation]:
     query = await db.execute(

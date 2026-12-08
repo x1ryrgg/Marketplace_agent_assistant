@@ -1,11 +1,12 @@
 from contextlib import asynccontextmanager
+from redis import asyncio as aioredis
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from backend.agent.tools.categories import CategoryRepository
-from backend.agent.tools.registy import build_search_products_tool, get_product_details
+from backend.agent.tools.registy import get_tools
 from backend.api.views.authentification import router as auth_router
 from backend.api.views.user import router as user_router
 from backend.api.views.chat import router as chat_router
@@ -13,6 +14,9 @@ from backend.api.views.chat import router as chat_router
 from backend.agent.checkpointer import dsn
 from backend.agent.graph.builder import build_graph
 from backend.core.database import async_session_maker
+from backend.core.config import agent_settings
+
+from backend.core.celery_app import app as celery_app # не убирать, так задачи видны для app
 
 
 # uvicorn main:app --reload - запуск приложения.
@@ -22,13 +26,10 @@ from backend.core.database import async_session_maker
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with async_session_maker() as db:
-        cats = await CategoryRepository(db).get_all()
+    redis = aioredis.from_url(agent_settings.REDIS_STREAMS_URL, decode_responses=True)
 
-    tools = [
-        build_search_products_tool(cats),
-        get_product_details
-    ]
+    async with async_session_maker() as db:
+        tools = await get_tools(db=db)
 
     async with AsyncPostgresSaver.from_conn_string(dsn) as checkpointer:
         await checkpointer.setup()
@@ -37,7 +38,11 @@ async def lifespan(app: FastAPI):
         # хранилище состояния экземпляра FastAPI. Через него другие части приложения смогут получить созданный граф
         app.state.agent_graph = graph
 
+        app.state.redis = redis
+
         yield
+
+        await redis.aclose()
 
 app = FastAPI(lifespan=lifespan)
 

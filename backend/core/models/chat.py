@@ -136,6 +136,11 @@ class ChatRequest(Base):
         default=ChatRequestStatus.PROCESSING,
     )
 
+    attempts: Mapped[int] = mapped_column(
+        default=0,
+        server_default="0"
+    )
+
     user_message_id: Mapped[int] = mapped_column(
         ForeignKey("messages.id", ondelete="CASCADE"),
         nullable=False,

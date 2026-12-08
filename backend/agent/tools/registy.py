@@ -1,102 +1,16 @@
-from typing import Any, Literal
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from langchain.tools import tool, ToolRuntime
-from backend.agent.tools.products import ProductRepository
-
-from backend.agent.graph.state import AgentContext
-from backend.core.models import Category
+from backend.agent.tools.categories import CategoryRepository
+from backend.agent.tools.tools import build_search_products_tool, get_product_details
 
 
-def build_search_products_tool(categories: list[Category]):
-    names = tuple(category.name for category in categories)
-    CategoryName = Literal[names]  # Literal["tv", "headphones", ...]
-    help_text = "; ".join(names)
-
-    @tool(description=(
-        "Ищет товары в каталоге по категории, бренду и максимальной цене. "
-        "Все параметры необязательны. "
-        "category: категория товара; brand: бренд; max_price: максимальная цена в рублях. "
-        f"Доступные категории: {help_text}."
-    ))
-    async def search_products(
-        category: CategoryName | None = None,
-        brand: str | None = None,
-        max_price: int | None = None,
-        *,
-        runtime: ToolRuntime[AgentContext],
-    ) -> dict:
-        async with runtime.context.session_factory() as db:
-            repository = ProductRepository(db)
-
-            products = await repository.search(
-                category=category,
-                brand=brand,
-                max_price=max_price,
-            )
-
-            if not products:
-                return {
-                    "found": False,
-                    "products": [],
-                    "message": "По заданным критериям товары не найдены.",
-                }
-
-            return {
-                "found": True,
-                "products": [
-                    {
-                        "id": product.id,
-                        "name": product.name,
-                        "brand": product.brand,
-                        "price": float(product.price),
-                        "category": product.category.name,
-                        "description": product.description,
-                    }
-                    for product in products
-                ],
-            }
-
-    return search_products
+_categories: list | None = None
 
 
-@tool
-async def get_product_details(
-    product_id: int,
-    *,
-    runtime: ToolRuntime[AgentContext],
-) -> dict | None:
-    """
-    Получает подробную информацию о конкретном товаре по его идентификатору.
-
-    Используется, когда пользователю нужны дополнительные сведения
-    о товаре, например его характеристики.
-
-    Args:
-        product_id: Уникальный идентификатор товара в каталоге.
-
-    Returns:
-        Словарь с информацией о товаре, содержащий id, name и features.
-        Если товар с указанным идентификатором не найден, возвращается None.
-    """
-
-    async with runtime.context.session_factory() as db:
-        repository = ProductRepository(db)
-
-        product = await repository.get_by_id(product_id)
-
-        if product is None:
-            return {
-                "found": False,
-                "product_id": product_id,
-                "message": "Товар не найден",
-            }
-
-        result = {
-            "found": True,
-            "id": product.id,
-            "name": product.name,
-            "price": float(product.price),
-            "features": [feature.name for feature in product.features]
-        }
-
-        return result
+async def get_tools(db: AsyncSession):
+    global _categories
+    if _categories is None:
+        _categories = await CategoryRepository(db).get_all()
+    return [
+        build_search_products_tool(_categories),
+        get_product_details]

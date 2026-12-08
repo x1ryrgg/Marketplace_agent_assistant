@@ -1,3 +1,4 @@
+from redis import Redis
 from fastapi import Request, HTTPException, status
 
 from langgraph.graph.state import CompiledStateGraph
@@ -9,6 +10,10 @@ from backend.core.models import Conversation, User
 
 def get_agent_graph(request: Request) -> CompiledStateGraph:
     return request.app.state.agent_graph
+
+
+def get_redis(request: Request) -> Redis:
+    return request.app.state.redis
 
 
 async def check_count_user_conversations(user_id: int, db: AsyncSession, limit = 5) -> None:

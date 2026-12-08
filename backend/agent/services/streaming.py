@@ -1,3 +1,4 @@
+import json
 from collections.abc import AsyncIterator
 
 from langchain_core.messages import HumanMessage
@@ -6,6 +7,8 @@ from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 
 from backend.agent.graph.state import AgentContext
+from backend.agent.constants import STREAM_KEY
+
 
 async def stream_agent(
     graph: CompiledStateGraph,
@@ -55,3 +58,31 @@ async def stream_agent(
 
                     if text:
                         yield text
+
+
+def sse_event(event: str, data: dict) -> str:
+    return (
+        f"event: {event}\n"
+        f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+    )
+
+
+async def read_stream(redis, chat_request_id: int, last_id: str = "0") -> AsyncIterator[str]:
+    key = STREAM_KEY.format(chat_request_id)
+    idle = 0
+    while True:
+        response = await redis.xread({key: last_id}, block=15_000, count=100)
+        if not response:
+            idle += 15
+            if idle >= 150:  # воркер молчит дольше таймаута генерации
+                yield sse_event("error", {"detail": "Generation timed out."})
+                return
+            yield ": ping\n\n"
+            continue
+        idle = 0
+        for _, entries in response:
+            for entry_id, fields in entries:
+                last_id = entry_id
+                yield f"id: {entry_id}\nevent: {fields['event']}\ndata: {fields['data']}\n\n"
+                if fields["event"] in ("done", "error"):
+                    return

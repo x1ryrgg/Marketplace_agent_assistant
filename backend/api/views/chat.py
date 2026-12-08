@@ -1,17 +1,20 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from redis import Redis
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agent.services.ainvoke import invoke_agent
-from backend.agent.services.streaming import stream_agent
+from backend.agent.services.streaming import stream_agent, read_stream
+from backend.agent.tasks import generate_reply
 from backend.api.crud.message import create_message
-from backend.api.dependencies.chat import get_agent_graph
+from backend.api.dependencies.chat import get_agent_graph, get_redis
 from backend.api.schemas.chat import (ConversationRequest, DetailConversationResponse,
                                       ConversationResponse, ConversationUpdateRequest, SendMessageResponse,
                                       SendMessageRequest, MessageResponse)
@@ -186,228 +189,93 @@ async def stream_message_view(
     message_in: SendMessageRequest,
     user: User = Depends(UserChecker()),
     db: AsyncSession = Depends(get_db),
-    graph: CompiledStateGraph = Depends(get_agent_graph),
+    redis: Redis = Depends(get_redis),
 ):
-    # 1. Проверяем принадлежность диалога пользователю.
+    # 1. Проверка принадлежности диалога
     conversation = await get_conversation(
         conversation_id=conversation_id,
         user_id=user.id,
         db=db,
         is_admin=user.is_admin,
     )
-
-    # 2. Получаем Advisory Lock.
-    lock_connection = await acquire_conversation_lock(
-        engine=engine,
+    # 2. Идемпотентность
+    existing = await get_chat_request(
         conversation_id=conversation_id,
+        request_id=message_in.request_id,
+        db=db,
     )
 
-    if lock_connection is None:
-        raise HTTPException(
-            status_code=409,
-            detail="This conversation is already processing a message.",
-        )
-
-    chat_request = None
-
-    try:
-        # 3. Проверяем, не обрабатывался ли такой request_id.
-        existing_request = await get_chat_request(
-            conversation_id=conversation_id,
-            request_id=message_in.request_id,
-            db=db,
-        )
-
-        if existing_request:
-            # Запрещаем использовать один UUID с разными сообщениями.
-            if existing_request.user_message.content.strip() != message_in.content.strip():
-                raise HTTPException(
-                    status_code=409,
-                    detail="request_id was already used with different content.",
-                )
-
-            # Запрос уже успешно выполнен.
-            if existing_request.status == ChatRequestStatus.COMPLETED:
-                assistant_message = await db.get(
-                    Message,
-                    existing_request.assistant_message_id,
-                )
-
-                if assistant_message is None:
-                    raise HTTPException(
-                        status_code=500,
-                        detail="Completed request has no assistant message.",
-                    )
-
-                response = MessageResponse.model_validate(
-                    assistant_message
-                )
-
-                # Освобождаем блокировку до возврата StreamingResponse.
-                await release_conversation_lock(
-                    lock_connection,
-                    conversation_id,
-                )
-                lock_connection = None
-
-                async def replay_stream() -> AsyncIterator[str]:
-                    # Возвращаем сохранённый ответ без повторного вызова агента.
-                    yield sse_event(
-                        "token",
-                        {"content": assistant_message.content},
-                    )
-
-                    yield sse_event(
-                        "done",
-                        {
-                            "conversation_id": conversation_id,
-                            "message": response.model_dump(mode="json"),
-                        },
-                    )
-
-                return StreamingResponse(
-                    replay_stream(),
-                    media_type="text/event-stream",
-                    headers={
-                        "Cache-Control": "no-cache",
-                        "X-Accel-Buffering": "no",
-                    },
-                )
-
-            # Запрос ещё обрабатывается.
-            if existing_request.status == ChatRequestStatus.PROCESSING:
-                raise HTTPException(
-                    status_code=409,
-                    detail="This request is already being processed.",
-                )
-
-            # Запрос завершился ошибкой.
-            if existing_request.status == ChatRequestStatus.FAILED:
-                raise HTTPException(
-                    status_code=409,
-                    detail="This request failed. Please create a new request_id.",
-                )
-
+    if existing:
+        if existing.user_message.content.strip() != message_in.content.strip():
             raise HTTPException(
                 status_code=409,
-                detail="Unknown request status.",
+                detail="request_id was already used with different content."
             )
 
-        # 4. Регистрируем новый запрос и сохраняем сообщение пользователя.
-        # Обе записи должны создаваться в одной транзакции.
-        conversation.updated_at = func.now()
+        if existing.status == ChatRequestStatus.COMPLETED:
+            assistant_message = await db.get(Message, existing.assistant_message_id)
+            if assistant_message is None:
+                raise HTTPException(
+                    status_code=500,
+                    detail="Completed request has no assistant message."
+                )
+            response = MessageResponse.model_validate(assistant_message)
 
+            async def replay() -> AsyncIterator[str]:
+                yield sse_event("token", {"content": assistant_message.content})
+                yield sse_event("done", {
+                    "conversation_id": conversation_id,
+                    "message": response.model_dump(mode="json"),
+                })
+
+            return StreamingResponse(replay(),
+                                     media_type="text/event-stream",
+                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+        if existing.status == ChatRequestStatus.PROCESSING:
+            # Клиент переподключился: читаем тот же стрим с начала.
+            return StreamingResponse(
+                read_stream(redis, existing.id),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
+
+        raise HTTPException(
+            status_code=409,
+            detail="This request failed. Please create a new request_id."
+        )
+
+    # 3. Новый запрос.
+    conversation.updated_at = func.now()
+    try:
         chat_request = await create_chat_request(
             conversation_id=conversation_id,
             request_id=message_in.request_id,
             content=message_in.content,
             db=db,
         )
-
-    except Exception:
+    except IntegrityError:
         await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This conversation is already processing a message.",
+        )
 
-        if lock_connection is not None:
-            await release_conversation_lock(
-                lock_connection,
-                conversation_id,
-            )
-
-        raise
-
-    # Сохраняем ID для использования внутри генератора.
     chat_request_id = chat_request.id
+    await db.close()  # отдаём соединение пулу до долгого стриминга
 
-    # 5. Запускаем потоковую генерацию.
-    async def event_stream() -> AsyncIterator[str]:
-        full_response = ""
-
-        try:
-            async for token in stream_agent(
-                graph=graph,
-                conversation_id=conversation_id,
-                request_id=chat_request_id,
-                message=message_in.content,
-                session_factory=async_session_maker,
-            ):
-                full_response += token
-
-                yield sse_event(
-                    "token",
-                    {"content": token},
-                )
-
-            if not full_response.strip():
-                raise RuntimeError(
-                    "AI agent returned an empty response"
-                )
-
-            # 6. Сохраняем ответ и завершаем ChatRequest
-            # одной транзакцией.
-            async with async_session_maker() as session:
-                assistant_message = await finish_chat_request(
-                    chat_request_id=chat_request_id,
-                    content=full_response,
-                    db=session,
-                )
-
-                response = MessageResponse.model_validate(
-                    assistant_message
-                )
-
-            yield sse_event(
-                "done",
-                {
-                    "conversation_id": conversation_id,
-                    "message": response.model_dump(mode="json"),
-                },
-            )
-
-        except asyncio.CancelledError:
-            # Клиент отключился или генерация была отменена.
-            async with async_session_maker() as session:
-                await fail_chat_request(
-                    chat_request_id=chat_request_id,
-                    db=session,
-                )
-
-            raise
-
-        except Exception:
-            logger.exception(f"Streaming error. "
-                             f"conversation_id={conversation_id}, request_id={message_in.request_id}")
-
-            try:
-                async with async_session_maker() as session:
-                    await fail_chat_request(
-                        chat_request_id=chat_request_id,
-                        db=session,
-                    )
-            except Exception:
-                logger.exception(f"Failed to update ChatRequest status. id={chat_request_id}")
-
-            yield sse_event(
-                "error",
-                {
-                    "detail": "AI agent is temporarily unavailable.",
-                },
-            )
-
-        finally:
-            # 7. Освобождаем Advisory Lock.
-            await release_conversation_lock(
-                lock_connection,
-                conversation_id,
-            )
+    try:
+        generate_reply.delay(chat_request_id)
+    except Exception:
+        logger.exception("Failed to enqueue chat request %s", chat_request_id)
+        async with async_session_maker() as session:
+            await fail_chat_request(chat_request_id=chat_request_id, db=session)
+        raise HTTPException(status_code=503, detail="Queue is unavailable.")
 
     return StreamingResponse(
-        event_stream(),
+        read_stream(redis, chat_request_id),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 

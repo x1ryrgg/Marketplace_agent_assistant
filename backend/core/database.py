@@ -4,10 +4,10 @@ from sqlalchemy import text
 from backend.core.config import config_settings
 
 
-DATABASE_URL = config_settings.DATABASE_URL
+db_url = config_settings.DATABASE_URL
 
 engine: AsyncEngine = create_async_engine(
-    DATABASE_URL,
+    db_url,
     echo=False,
     future=True,
     pool_pre_ping=True,

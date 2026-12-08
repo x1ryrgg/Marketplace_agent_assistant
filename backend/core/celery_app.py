@@ -20,11 +20,14 @@ app.conf.update(
     result_serializer="json",
     enable_utc=True,
     task_track_started=True,
+    task_acks_late=True,
+    task_reject_on_worker_lost=True,
+    worker_prefetch_multiplier=1,  # не копить длинные задачи в одном воркере
 )
 
 app.conf.beat_schedule = {
     'enqueue-expired-requests': {
-        'task': 'marketplace_agent.enqueue_expired_chat_requests',
+        'task': 'chat.recover_stuck',
         'schedule': crontab(minute='*'),  # каждую минуту
     },
 }
