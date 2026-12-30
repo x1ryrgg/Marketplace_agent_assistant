@@ -4,7 +4,6 @@ from langgraph.graph.state import CompiledStateGraph
 from backend.core.config import agent_settings
 
 
-
 dsn = agent_settings.DATABASE_LANGGRAPH_URL
 
 
@@ -43,20 +42,3 @@ async def inspect_graph_checkpoint(
     for task in snapshot.tasks:
         if task.error:
             print("TASK ERROR:", task.name, task.error)
-
-
-if __name__ == "__main__":
-    import asyncio
-    from backend.agent.graph.builder import build_graph
-
-    async def main():
-        async with AsyncPostgresSaver.from_conn_string(dsn) as checkpointer:
-            # При необходимости вызовите setup() один раз:
-            # await checkpointer.setup()
-
-            graph = build_graph(checkpointer=checkpointer)
-
-            # Выполните инспекцию внутри того же контекста
-            await inspect_graph_checkpoint(graph=graph, conversation_id=4)
-
-    asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop)

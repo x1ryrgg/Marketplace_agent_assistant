@@ -1,4 +1,4 @@
-from rag_app.clients.embedding_client import EmbeddingClient
+from backend.agent.rag.clients.embedding_client import EmbeddingClient
 
 
 def index_documents(

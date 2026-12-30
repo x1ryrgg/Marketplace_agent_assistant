@@ -15,7 +15,7 @@ async def stream_agent(
     conversation_id: int,
     request_id: int,
     message: str,
-    session_factory: async_sessionmaker[AsyncSession],
+    context: AgentContext,
 ) -> AsyncIterator[str]:
 
     config: RunnableConfig = {
@@ -35,9 +35,7 @@ async def stream_agent(
             ],
         },
         config=config,
-        context=AgentContext(
-            session_factory=session_factory,
-        ),
+        context=context,
         stream_mode="messages",
     ):
         # Нас интересует только узел assistant.

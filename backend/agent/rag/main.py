@@ -2,7 +2,6 @@ import os
 from dotenv import load_dotenv
 
 from backend.agent.rag.clients import EmbeddingClient
-from backend.agent.rag.clients import LLMClient
 from qdrant_client import QdrantClient
 from backend.agent.rag.repositories.qdrant import QdrantRepository, COLLECTION_NAME
 from backend.agent.rag.services import RAGService
@@ -18,14 +17,8 @@ embedding_client = EmbeddingClient(
 )
 
 qdrant_client = QdrantClient(
-    url=agent_settings.VECTOR_DB_HOST
+    url=agent_settings.QDRANT_DB_URL
 )
-
-llm_client = LLMClient(
-    api_key=os.environ["YANDEX_API_KEY"],
-    folder_id=os.environ["YANDEX_FOLDER_ID"],
-)
-
 
 
 queries = [
@@ -36,26 +29,29 @@ queries = [
         ]
 
 if __name__ == "__main__":
-    with embedding_client:
-        qdrant_repository = QdrantRepository(
-            qdrant_client=qdrant_client,
-            embedding_client=embedding_client,
-            collection_name=COLLECTION_NAME
-        )
+    qdrant_repository = QdrantRepository(
+        qdrant_client=qdrant_client,
+        embedding_client=embedding_client,
+        collection_name=COLLECTION_NAME
+    )
 
-        context_builder = ContextBuilder()
+    context_builder = ContextBuilder()
 
-        rag_service = RAGService(
-            qdrant_repository=qdrant_repository,
-            context_builder=context_builder,
-            llm_client=llm_client
-        )
+    rag_service = RAGService(
+        qdrant_repository=qdrant_repository,
+        context_builder=context_builder
+    )
 
-        query = "хочу сделать возврат товара, но потерял бумажный чек, что делать?"
+    query = "Есть ли бесплатная доставка?"
 
-        result = rag_service.ask(query=query)
+    async def main():
+        result = await rag_service.ask(query=query)
 
-        print(result)
+        return result
 
+    import asyncio
 
+    res = asyncio.run(main())
+
+    print(res)
 

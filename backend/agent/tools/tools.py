@@ -7,6 +7,26 @@ from backend.agent.graph.state import AgentContext
 from backend.core.models import Category
 
 
+
+@tool(
+    description=(
+        "Ищет информацию во внутренней базе знаний магазина. "
+        "Используй этот инструмент для вопросов о доставке, оплате, "
+        "возврате, гарантии, поддержке и правилах магазина. "
+        "Не используй его для поиска товаров, цен и характеристик. "
+        "Если информация не найдена, не придумывай ответ."
+    )
+)
+async def search_knowledge(
+    query: str,
+    *,
+    runtime: ToolRuntime[AgentContext],
+) -> dict:
+    """Ищет релевантную информацию во внутренней базе знаний."""
+
+    return await runtime.context.rag_service.ask(query=query)
+
+
 def build_search_products_tool(categories: list[Category]):
     names = tuple(category.name for category in categories)
     CategoryName = Literal[names]  # Literal["tv", "headphones", ...]

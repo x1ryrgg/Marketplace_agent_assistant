@@ -23,7 +23,7 @@ class AgentSettings(BaseSettings):
     YANDEX_API_KEY: str
     YANDEX_FOLDER_ID: str
     DATABASE_LANGGRAPH_URL: str
-    VECTOR_DB_URL: str
+    QDRANT_DB_URL: str
     REDIS_STREAMS_URL: str
 
     model_config = SettingsConfigDict(

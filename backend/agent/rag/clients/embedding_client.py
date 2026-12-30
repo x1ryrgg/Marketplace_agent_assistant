@@ -1,5 +1,5 @@
-import requests
-import time
+import asyncio
+import httpx
 
 from backend.core.logging_settings import logger
 
@@ -7,7 +7,7 @@ from backend.core.logging_settings import logger
 class EmbeddingClient:
     MAX_RETRIES = 5
     RETRY_DELAY = 2
-    TIMEOUT = 30
+    TIMEOUT = 30.0
 
     API_URL = (
         "https://ai.api.cloud.yandex.net/foundationModels/v1/textEmbedding"
@@ -20,26 +20,25 @@ class EmbeddingClient:
         if not folder_id or not folder_id.strip():
             raise ValueError("Folder ID не должен быть пустым")
 
-        self.api_key = api_key
         self.folder_id = folder_id
 
         self.doc_model_uri = f"emb://{folder_id}/text-search-doc/latest"
         self.query_model_uri = f"emb://{folder_id}/text-search-query/latest"
 
-        self.session = requests.Session()
+        self.client = httpx.AsyncClient(
+            timeout=httpx.Timeout(self.TIMEOUT),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "x-folder-id": folder_id,
+            },
+        )
 
-        self.session.headers.update({
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "x-folder-id": folder_id,
-        })
-
-    def get_embedding(
+    async def get_embedding(
         self,
         text: str,
         text_type: str = "doc",
     ) -> list[float]:
-
         if not isinstance(text, str) or not text.strip():
             raise ValueError("Текст не должен быть пустым")
 
@@ -57,58 +56,90 @@ class EmbeddingClient:
             "text": text,
         }
 
+        last_error: Exception | None = None
+
         for attempt in range(1, self.MAX_RETRIES + 1):
             try:
-                response = self.session.post(
-                    url=self.API_URL,
+                response = await self.client.post(
+                    self.API_URL,
                     json=payload,
-                    timeout=self.TIMEOUT,
                 )
+                response.raise_for_status()
 
-                if response.status_code == 200:
-                    data = response.json()
-                    return [float(value) for value in data["embedding"]]
+                data = response.json()
+                embedding = data.get("embedding")
+
+                if not isinstance(embedding, list) or not embedding:
+                    raise ValueError(
+                        "Yandex API вернул некорректный embedding"
+                    )
+
+                return [float(value) for value in embedding]
+
+            except httpx.HTTPStatusError as exc:
+                status_code = exc.response.status_code
+
+                # Повторяем только временные ошибки сервера
+                # и ограничение частоты запросов.
+                if status_code != 429 and status_code < 500:
+                    raise
+
+                last_error = exc
 
                 logger.warning(
-                    "Embedding request failed",
-                    attempt=attempt,
-                    status_code=response.status_code,
-                    response=response.text,
+                    "Embedding API returned a temporary HTTP error (attempt %s, status %s)",
+                    attempt,
+                    response.status_code,
                 )
 
-            except requests.RequestException as exc:
+            except httpx.RequestError as exc:
+                last_error = exc
+
                 logger.warning(
-                    "Embedding request error",
-                    attempt=attempt,
-                    error=str(exc),
+                    "Embedding API request failed (attempt %s, exception %s)",
+                    attempt,
+                    str(exc),
                 )
 
             if attempt < self.MAX_RETRIES:
-                time.sleep(self.RETRY_DELAY)
+                await asyncio.sleep(self.RETRY_DELAY * attempt)
 
-        raise requests.RequestException(
-            f"Embedding request failed after {self.MAX_RETRIES} attempts"
-        )
+        raise RuntimeError(
+            f"Не удалось получить embedding после "
+            f"{self.MAX_RETRIES} попыток"
+        ) from last_error
 
-    def get_embedding_size(self):
-        payload = {
-            "modelUri": self.doc_model_uri,
-            "text": '.',
-        }
-        response = self.session.post(
-            self.API_URL,
-            json=payload,
-        )
+    async def get_embedding_size(self) -> int:
+        embedding = await self.get_embedding(".", text_type="doc")
+        return len(embedding)
 
-        embedding_model_size = len(response.json()["embedding"])
+    async def close(self) -> None:
+        await self.client.aclose()
 
-        return embedding_model_size
-
-    def close(self):
-        self.session.close()
-
-    def __enter__(self):
+    async def __aenter__(self):
         return self
 
-    def __exit__(self, exc_type, exc_value, traceback):
-        self.close()
+    async def __aexit__(self, exc_type, exc_value, traceback):
+        await self.close()
+
+
+if __name__ == "__main__":
+    from backend.core.config import agent_settings
+
+    embedding_client = EmbeddingClient(
+        api_key=agent_settings.YANDEX_API_KEY,
+        folder_id=agent_settings.YANDEX_FOLDER_ID
+    )
+
+    async def main():
+        embeddings = await embedding_client.get_embedding(
+            text="При каких условиях возможен возврат?",
+            text_type="query"
+        )
+
+        return embeddings
+
+
+    embeddings = asyncio.run(main())
+
+    print(embeddings)

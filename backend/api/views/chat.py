@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agent.services.ainvoke import invoke_agent
-from backend.agent.services.streaming import stream_agent, read_stream
+from backend.agent.services.streaming import read_stream
 from backend.agent.tasks import generate_reply
 from backend.api.crud.message import create_message
 from backend.api.dependencies.chat import get_agent_graph, get_redis

@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
+from backend.agent.clients.model import create_llm_model
 from backend.agent.tools.categories import CategoryRepository
 from backend.agent.tools.registy import get_tools
 from backend.api.views.authentification import router as auth_router
@@ -31,17 +32,25 @@ async def lifespan(app: FastAPI):
     async with async_session_maker() as db:
         tools = await get_tools(db=db)
 
-    async with AsyncPostgresSaver.from_conn_string(dsn) as checkpointer:
-        await checkpointer.setup()
+    llm_model = create_llm_model()
 
-        graph = build_graph(checkpointer=checkpointer, tools=tools)
-        # хранилище состояния экземпляра FastAPI. Через него другие части приложения смогут получить созданный граф
-        app.state.agent_graph = graph
+    try:
+        async with AsyncPostgresSaver.from_conn_string(dsn) as checkpointer:
+            await checkpointer.setup()
 
-        app.state.redis = redis
+            graph = build_graph(
+                checkpointer=checkpointer,
+                tools=tools,
+                llm_model=llm_model,
+            )
 
-        yield
+            app.state.agent_graph = graph
+            app.state.redis = redis
 
+            yield
+
+    finally:
+        await llm_model.root_async_client.close()
         await redis.aclose()
 
 app = FastAPI(lifespan=lifespan)

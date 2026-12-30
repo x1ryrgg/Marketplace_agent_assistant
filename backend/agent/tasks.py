@@ -1,11 +1,19 @@
 import asyncio
 import json
+
+from qdrant_client import AsyncQdrantClient
 from redis import asyncio as aioredis
 
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from backend.agent.clients.model import create_llm_model
 from backend.agent.locks import release_conversation_lock, acquire_conversation_lock
+from backend.agent.rag.clients import EmbeddingClient
+from backend.agent.rag.repositories import QdrantRepository
+from backend.agent.graph.state import AgentContext
+from backend.agent.rag.repositories.qdrant import COLLECTION_NAME
+from backend.agent.rag.services import RAGService, ContextBuilder
 from backend.agent.services.streaming import stream_agent
 from backend.agent.services.thread_repair import rollback_request
 from backend.agent.tools.registy import get_tools
@@ -37,14 +45,48 @@ def generate_reply(chat_request_id: int) -> None:
 async def _generate(chat_request_id: int) -> None:
     engine, session_factory = make_engine_and_sessions()
     redis = aioredis.from_url(agent_settings.REDIS_STREAMS_URL, decode_responses=True)
+
+    qdrant_client = AsyncQdrantClient(
+        url=agent_settings.QDRANT_DB_URL
+    )
+
+    embedding_client = EmbeddingClient(
+        api_key=agent_settings.YANDEX_API_KEY,
+        folder_id=agent_settings.YANDEX_FOLDER_ID,
+    )
+
     try:
-        await _generate_inner(chat_request_id, engine, session_factory, redis)
+        qdrant_repository = QdrantRepository(
+            qdrant_client=qdrant_client,
+            embedding_client=embedding_client,
+            collection_name=COLLECTION_NAME,
+        )
+
+        rag_service = RAGService(
+            qdrant_repository=qdrant_repository,
+            context_builder=ContextBuilder(),
+        )
+
+        agent_context = AgentContext(
+            session_factory=session_factory,
+            rag_service=rag_service,
+        )
+
+        await _generate_inner(chat_request_id, engine, session_factory, redis, agent_context)
     finally:
+        await embedding_client.close()
+        await qdrant_client.close()
         await redis.aclose()
         await engine.dispose()
 
 
-async def _generate_inner(chat_request_id, engine, session_factory, redis) -> None:
+async def _generate_inner(
+        chat_request_id,
+        engine,
+        session_factory,
+        redis,
+        context: AgentContext
+) -> None:
     stream_key = STREAM_KEY.format(chat_request_id)
 
     async def emit(event: str, data: dict) -> None:
@@ -77,6 +119,8 @@ async def _generate_inner(chat_request_id, engine, session_factory, redis) -> No
     async with session_factory() as db:
         tools = await get_tools(db)
 
+    llm_model = create_llm_model()
+
     try:
         async with AsyncPostgresSaver.from_conn_string(
             agent_settings.DATABASE_LANGGRAPH_URL
@@ -84,6 +128,7 @@ async def _generate_inner(chat_request_id, engine, session_factory, redis) -> No
             graph = build_graph(
                 checkpointer=checkpointer,
                 tools=tools,
+                llm_model=llm_model,
             )
 
             final: tuple[str, dict]
@@ -105,7 +150,7 @@ async def _generate_inner(chat_request_id, engine, session_factory, redis) -> No
                         conversation_id=conversation_id,
                         request_id=chat_request_id,
                         message=content,
-                        session_factory=session_factory,
+                        context=context,
                     ):
                         full_response += token
                         await emit("token", {"content": token})
@@ -144,6 +189,7 @@ async def _generate_inner(chat_request_id, engine, session_factory, redis) -> No
             await redis.expire(stream_key, STREAM_TTL)
     finally:
         await release_conversation_lock(lock, conversation_id)
+        await llm_model.root_async_client.close()
 
 
 @shared_task(name="chat.recover_stuck")
