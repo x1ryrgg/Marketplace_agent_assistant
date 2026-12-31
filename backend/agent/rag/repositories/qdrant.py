@@ -2,26 +2,28 @@ import asyncio
 from qdrant_client import AsyncQdrantClient, models
 
 from backend.agent.rag.clients.embedding_client import EmbeddingClient
-
-
-COLLECTION_NAME = "shop_knowledge"
+from backend.agent.rag.dependencies import get_active_collection_name
 
 
 class QdrantRepository:
+    """ Интерфейс для работы с qdrant """
+
     def __init__(
         self,
         qdrant_client: AsyncQdrantClient,
         embedding_client: EmbeddingClient,
-        collection_name: str = COLLECTION_NAME,
+        collection_name: str,
     ):
         self.qdrant_client = qdrant_client
         self.embedding_client = embedding_client
         self.collection_name = collection_name
 
-    async def create_collection(
-        self,
-        distance: models.Distance = models.Distance.COSINE,
-    ) -> dict:
+    async def create_collection(self, distance: models.Distance = models.Distance.COSINE) -> dict:
+        """ Создание коллекции (таблицы)
+
+        args:
+            distance - выбор алгоритма поиска близких по смыслу эмбеддингов
+        """
         size = await self.embedding_client.get_embedding_size()
 
         await self.qdrant_client.create_collection(
@@ -43,6 +45,7 @@ class QdrantRepository:
         self,
         chunks: list[dict],
     ) -> list[models.PointStruct]:
+        """ Добавление point-ов (записей) в коллекцию """
         points = []
 
         for index, chunk in enumerate(chunks):
@@ -85,6 +88,7 @@ class QdrantRepository:
         category_value: str | None = None,
         score_threshold: float | None = None,
     ) -> list[dict]:
+        """ Поиск подходящих записей по запросу """
         query_embedding = await self.embedding_client.get_embedding(
             text=query,
             text_type="query",
@@ -123,6 +127,7 @@ class QdrantRepository:
         self,
         document_id: int,
     ) -> None:
+        """ Удаление записи """
         await self.qdrant_client.delete(
             collection_name=self.collection_name,
             points_selector=models.Filter(
@@ -135,11 +140,80 @@ class QdrantRepository:
             ),
         )
 
+    async def get_collections(self):
+        """ Получение всех существующих коллекций """
+        response = await self.qdrant_client.get_collections()
+        return [collection.name for collection in response.collections]
+
+    async def get_collection_info(self):
+        """Возвращает информацию о выбранной коллекции """
+        info = await self.qdrant_client.get_collection(
+            collection_name=self.collection_name,
+        )
+
+        return {
+            "name": self.collection_name,
+            "status": str(info.status),
+            "optimizer_status": str(info.optimizer_status),
+            "points_count": info.points_count,
+            "indexed_vectors_count": info.indexed_vectors_count,
+            "segments_count": info.segments_count,
+            "config": info.config.model_dump(mode="json"),
+            "payload_schema": {
+                key: value.model_dump(mode="json")
+                for key, value in (info.payload_schema or {}).items()
+            },
+        }
+
+    async def get_points(
+            self,
+            collection_name: str,
+            limit: int = 20,
+            offset: int | str | None = None,
+    ) -> dict:
+        """
+        Возвращает точки коллекции с пагинацией
+
+        offset — идентификатор, полученный в next_page_offset
+        предыдущего запроса.
+        """
+        if not 1 <= limit <= 100:
+            raise ValueError("limit должен быть в диапазоне от 1 до 100")
+
+        points, next_page_offset = await self.qdrant_client.scroll(
+            collection_name=collection_name,
+            limit=limit,
+            offset=offset,
+            with_payload=True,
+            with_vectors=False,
+        )
+
+        return {
+            "points": [
+                {
+                    "id": point.id,
+                    "payload": point.payload,
+                }
+                for point in points
+            ],
+            "next_page_offset": next_page_offset,
+        }
+
 
 if __name__ == "__main__":
     from backend.agent.rag.data import documents
     from backend.agent.rag.clients import embedding_client
     from backend.core.config import agent_settings
+    from backend.core.database import async_session_maker
+
+    async def collection_name_getter():
+        async with async_session_maker() as session:
+            collection_name = await get_active_collection_name(session)
+
+            return collection_name
+
+
+    collection_name = asyncio.run(collection_name_getter())
 
     embedding_client = embedding_client.EmbeddingClient(
         api_key=agent_settings.YANDEX_API_KEY,
@@ -153,7 +227,7 @@ if __name__ == "__main__":
     repository = QdrantRepository(
         embedding_client=embedding_client,
         qdrant_client=qdrant_client,
-        collection_name=COLLECTION_NAME
+        collection_name=collection_name
     )
 
     # async def main():
@@ -166,7 +240,11 @@ if __name__ == "__main__":
     #     return result
 
     async def main():
-        await repository.add_documents(chunks=documents)
+        res = await repository.get_collections()
+
+        return res
 
     result = asyncio.run(main())
+
+    print(result)
 

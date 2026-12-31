@@ -10,9 +10,9 @@ from sqlalchemy.orm import selectinload
 from backend.agent.clients.model import create_llm_model
 from backend.agent.locks import release_conversation_lock, acquire_conversation_lock
 from backend.agent.rag.clients import EmbeddingClient
+from backend.agent.rag.dependencies import get_active_collection_name
 from backend.agent.rag.repositories import QdrantRepository
 from backend.agent.graph.state import AgentContext
-from backend.agent.rag.repositories.qdrant import COLLECTION_NAME
 from backend.agent.rag.services import RAGService, ContextBuilder
 from backend.agent.services.streaming import stream_agent
 from backend.agent.services.thread_repair import rollback_request
@@ -56,10 +56,13 @@ async def _generate(chat_request_id: int) -> None:
     )
 
     try:
+        async with session_factory() as session:
+            collection_name = await get_active_collection_name(session)
+
         qdrant_repository = QdrantRepository(
             qdrant_client=qdrant_client,
             embedding_client=embedding_client,
-            collection_name=COLLECTION_NAME,
+            collection_name=collection_name,
         )
 
         rag_service = RAGService(

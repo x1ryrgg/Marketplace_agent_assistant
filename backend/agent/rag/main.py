@@ -3,7 +3,9 @@ from dotenv import load_dotenv
 
 from backend.agent.rag.clients import EmbeddingClient
 from qdrant_client import QdrantClient
-from backend.agent.rag.repositories.qdrant import QdrantRepository, COLLECTION_NAME
+
+from backend.agent.rag.dependencies import get_active_collection_name
+from backend.agent.rag.repositories.qdrant import QdrantRepository
 from backend.agent.rag.services import RAGService
 from backend.agent.rag.services import ContextBuilder
 
@@ -29,10 +31,21 @@ queries = [
         ]
 
 if __name__ == "__main__":
+    import asyncio
+    from backend.core.database import async_session_maker
+
+    async def collection_name_getter():
+        async with async_session_maker() as session:
+            collection_name = get_active_collection_name(session)
+
+            return collection_name
+
+    collection_name = asyncio.run(collection_name_getter())
+
     qdrant_repository = QdrantRepository(
         qdrant_client=qdrant_client,
         embedding_client=embedding_client,
-        collection_name=COLLECTION_NAME
+        collection_name=collection_name
     )
 
     context_builder = ContextBuilder()
