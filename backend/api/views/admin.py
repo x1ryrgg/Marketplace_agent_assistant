@@ -1,15 +1,22 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Query
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from qdrant_client.http.exceptions import UnexpectedResponse
+
+from backend.core.models import RAGCollection
 from backend.agent.rag.repositories import QdrantRepository
 from backend.core import UserChecker
 from backend.core.database import get_db
+from backend.api.dependencies.vector_database import get_qdrant_repository
 from backend.api.schemas.vector_database import (CollectionResponse, CollectionsResponse,
                                                  CollectionInfoResponse, PointResponse,
-                                                 PointsResponse, AddPointRequest,
-                                                 AddPointResponse, ActiveCollectionRequest, ActiveCollectionResponse)
+                                                 PointsResponse, AddPointResponse, ActiveCollectionRequest,
+                                                 ActiveCollectionResponse,
+                                                 AddPointsRequest, AddPointsResponse, DeletePointsResponse,
+                                                 DeletePointsRequest)
 
 
 router = APIRouter(prefix="/admin/qdrant", tags=["Admin | Qdrant"])
@@ -41,3 +48,148 @@ async def get_collections_view(
     ]
 
     return CollectionsResponse(collections=collections)
+
+
+@router.get("/collections/{collection_name}", response_model=CollectionInfoResponse, status_code=status.HTTP_200_OK)
+async def get_collection_info_view(
+    collection_name: str,
+    _: AdminUser,
+    repository: QdrantRepository = Depends(get_qdrant_repository),
+):
+    try:
+        info = await repository.get_collection_info(collection_name)
+    except UnexpectedResponse:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Collection not found",
+        )
+
+    return CollectionInfoResponse(**info)
+
+
+@router.get(
+    "/collections/{collection_name}/points",
+    response_model=PointsResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def get_points_view(
+    collection_name: str,
+    _: AdminUser,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: str | None = Query(default=None),
+    repository: QdrantRepository = Depends(get_qdrant_repository),
+):
+    try:
+        result = await repository.get_points(
+            collection_name=collection_name,
+            limit=limit,
+            offset=offset,
+        )
+    except UnexpectedResponse:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Collection not found",
+        )
+
+    return PointsResponse(**result)
+
+
+@router.post("/collections/{collection_name}/points", response_model=AddPointsResponse, status_code=status.HTTP_201_CREATED)
+async def add_points_view(
+    collection_name: str,
+    points_in: AddPointsRequest,
+    _: AdminUser,
+    repository: QdrantRepository = Depends(get_qdrant_repository),
+):
+    try:
+        points = await repository.add_points(
+            chunks=[
+                chunk.model_dump()
+                for chunk in points_in.chunks
+            ],
+            collection_name=collection_name,
+        )
+    except UnexpectedResponse:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Collection not found",
+        )
+
+    return AddPointsResponse(
+        added_count=len(points),
+        point_ids=[point.id for point in points],
+    )
+
+
+@router.delete("/collections/{collection_name}/points", response_model=DeletePointsResponse, status_code=status.HTTP_200_OK)
+async def delete_points_view(
+    collection_name: str,
+    points_in: DeletePointsRequest,
+    _: AdminUser,
+    repository: QdrantRepository = Depends(get_qdrant_repository),
+):
+    try:
+        await repository.delete_points(
+            point_ids=points_in.point_ids,
+            collection_name=collection_name,
+        )
+    except UnexpectedResponse:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Collection not found",
+        )
+
+    return DeletePointsResponse(
+        deleted_requested_count=len(points_in.point_ids),
+    )
+
+
+@router.patch("/active-collection", response_model=ActiveCollectionResponse, status_code=status.HTTP_200_OK)
+async def set_active_collection_view(
+    collection_in: ActiveCollectionRequest,
+    _: AdminUser,
+    db: AsyncSession = Depends(get_db),
+    repository: QdrantRepository = Depends(get_qdrant_repository),
+):
+    collections = await repository.get_collections()
+
+    if collection_in.collection_name not in collections:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Collection not found in Qdrant",
+        )
+
+    try:
+        # Сбрасываем активность у всех коллекций
+        await db.execute(
+            update(RAGCollection).values(active=False)
+        )
+
+        # Ищем выбранную коллекцию в PostgreSQL
+        result = await db.execute(
+            select(RAGCollection).where(
+                RAGCollection.collection_name == collection_in.collection_name
+            )
+        )
+        collection = result.scalar_one_or_none()
+
+        # Если коллекция ещё не зарегистрирована — создаём запись
+        if collection is None:
+            collection = RAGCollection(
+                collection_name=collection_in.collection_name,
+                active=True,
+            )
+            db.add(collection)
+        else:
+            collection.active = True
+
+        await db.commit()
+
+    except Exception:
+        await db.rollback()
+        raise
+
+    return ActiveCollectionResponse(
+        collection_name=collection_in.collection_name,
+        active=True,
+    )

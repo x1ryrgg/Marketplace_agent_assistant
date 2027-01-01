@@ -2,6 +2,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.models import RAGCollection
+from backend.core.logging_settings import logger
 
 
 async def get_active_collection_name(db: AsyncSession) -> str:
@@ -13,7 +14,8 @@ async def get_active_collection_name(db: AsyncSession) -> str:
     collection_name = result.scalar_one_or_none()
 
     if collection_name is None:
-        raise RuntimeError("Active RAG collection not configured")
+        logger.info("No active collection found")
+        return
 
     return collection_name
 

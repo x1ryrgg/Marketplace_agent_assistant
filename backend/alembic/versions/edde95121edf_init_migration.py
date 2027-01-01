@@ -1,8 +1,8 @@
-"""init
+"""INIT MIGRATION
 
-Revision ID: 1947435a4834
+Revision ID: edde95121edf
 Revises: 
-Create Date: 2026-12-06 09:59:18.289174
+Create Date: 2027-01-01 15:34:03.262397
 
 """
 from typing import Sequence, Union
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
-revision: str = '1947435a4834'
+revision: str = 'edde95121edf'
 down_revision: Union[str, Sequence[str], None] = None
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
@@ -35,6 +35,14 @@ def upgrade() -> None:
     sa.UniqueConstraint('name')
     )
     op.create_index(op.f('ix_features_id'), 'features', ['id'], unique=False)
+    op.create_table('rag_collections',
+    sa.Column('id', sa.Integer(), nullable=False),
+    sa.Column('collection_name', sa.String(length=255), nullable=False),
+    sa.Column('active', sa.Boolean(), nullable=False),
+    sa.PrimaryKeyConstraint('id'),
+    sa.UniqueConstraint('collection_name')
+    )
+    op.create_index('uq_rag_config_single_active', 'rag_collections', ['active'], unique=True, postgresql_where=sa.text('active IS TRUE'))
     op.create_table('users',
     sa.Column('username', sa.String(length=50), nullable=False),
     sa.Column('email', sa.String(), nullable=False),
@@ -91,6 +99,7 @@ def upgrade() -> None:
     sa.Column('request_id', sa.UUID(), nullable=False),
     sa.Column('conversation_id', sa.Integer(), nullable=False),
     sa.Column('status', sa.String(length=10), nullable=False),
+    sa.Column('attempts', sa.Integer(), server_default='0', nullable=False),
     sa.Column('user_message_id', sa.Integer(), nullable=False),
     sa.Column('assistant_message_id', sa.Integer(), nullable=True),
     sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
@@ -124,6 +133,8 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_users_id'), table_name='users')
     op.drop_index(op.f('ix_users_email'), table_name='users')
     op.drop_table('users')
+    op.drop_index('uq_rag_config_single_active', table_name='rag_collections', postgresql_where=sa.text('active IS TRUE'))
+    op.drop_table('rag_collections')
     op.drop_index(op.f('ix_features_id'), table_name='features')
     op.drop_table('features')
     op.drop_index(op.f('ix_categories_id'), table_name='categories')

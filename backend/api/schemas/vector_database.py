@@ -1,3 +1,4 @@
+from typing import Any
 from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator, model_validator, EmailStr, ConfigDict
@@ -34,9 +35,29 @@ class PointsResponse(BaseModel):
     next_page_offset: int | str | None = None
 
 
-class AddPointRequest(BaseModel):
+class PointCreate(BaseModel):
+    id: int | str
     text: str = Field(min_length=1)
-    payload: dict[str, Any] = Field(default_factory=dict)
+    document_id: int | str
+    category: str
+    chunk_index: int = Field(ge=0)
+
+
+class AddPointsRequest(BaseModel):
+    chunks: list[PointCreate] = Field(min_length=1, max_length=500)
+
+
+class AddPointsResponse(BaseModel):
+    added_count: int
+    point_ids: list[int | str]
+
+
+class DeletePointsRequest(BaseModel):
+    point_ids: list[int | str] = Field(min_length=1, max_length=500)
+
+
+class DeletePointsResponse(BaseModel):
+    deleted_requested_count: int
 
 
 class AddPointResponse(BaseModel):

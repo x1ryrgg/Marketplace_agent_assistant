@@ -18,6 +18,16 @@ class QdrantRepository:
         self.embedding_client = embedding_client
         self.collection_name = collection_name
 
+    def _resolve_collection_name(self, collection_name: str | None = None) -> str:
+        """Возвращает переданное имя или коллекцию по умолчанию"""
+        name = collection_name or self.collection_name
+        name = name.strip()
+
+        if not name:
+            raise ValueError("Название коллекции не может быть пустым")
+
+        return name
+
     async def create_collection(self, distance: models.Distance = models.Distance.COSINE) -> dict:
         """ Создание коллекции (таблицы)
 
@@ -40,46 +50,6 @@ class QdrantRepository:
             "size": size,
             "distance": distance,
         }
-
-    async def add_documents(
-        self,
-        chunks: list[dict],
-    ) -> list[models.PointStruct]:
-        """ Добавление point-ов (записей) в коллекцию """
-        points = []
-
-        for index, chunk in enumerate(chunks):
-            embedding = await self.embedding_client.get_embedding(
-                text=chunk["text"],
-                text_type="doc",
-            )
-
-            point = models.PointStruct(
-                id=chunk["id"],
-                vector=embedding,
-                payload={
-                    "text": chunk["text"],
-                    "document_id": chunk["document_id"],
-                    "category": chunk["category"],
-                    "chunk_index": chunk["chunk_index"],
-                },
-            )
-
-            points.append(point)
-
-            # Небольшая пауза между запросами к Embedding API
-            if index < len(chunks) - 1:
-                await asyncio.sleep(1)
-
-        if not points:
-            return []
-
-        await self.qdrant_client.upsert(
-            collection_name=self.collection_name,
-            points=points,
-        )
-
-        return points
 
     async def search(
         self,
@@ -123,18 +93,75 @@ class QdrantRepository:
             for point in search_result.points
         ]
 
-    async def delete_document(
-        self,
-        document_id: int,
-    ) -> None:
-        """ Удаление записи """
+
+    async def add_points(self, chunks: list[dict], collection_name: str | None = None) -> list[models.PointStruct]:
+        """ Добавление point-ов (записей) в коллекцию """
+        if not chunks:
+            return []
+
+        name = self._resolve_collection_name(collection_name=collection_name)
+
+        points = []
+
+        for index, chunk in enumerate(chunks):
+            embedding = await self.embedding_client.get_embedding(
+                text=chunk["text"],
+                text_type="doc",
+            )
+
+            point = models.PointStruct(
+                id=chunk["id"],
+                vector=embedding,
+                payload={
+                    "text": chunk["text"],
+                    "document_id": chunk["document_id"],
+                    "category": chunk["category"],
+                    "chunk_index": chunk["chunk_index"],
+                },
+            )
+
+            points.append(point)
+
+            # Небольшая пауза между запросами к Embedding API
+            if index < len(chunks) - 1:
+                await asyncio.sleep(1)
+
+        await self.qdrant_client.upsert(
+            collection_name=name,
+            points=points,
+        )
+
+        return points
+
+    async def delete_points(self, point_ids: list[int], collection_name: str | None = None) -> None:
+        """ Удаление записи по document_id """
+        if not point_ids:
+            return []
+
+        name = self._resolve_collection_name(collection_name=collection_name)
+
         await self.qdrant_client.delete(
-            collection_name=self.collection_name,
+            collection_name=name,
+            points_selector=models.PointIdsList(
+                points=point_ids,
+            ),
+            wait=True,
+        )
+
+    async def delete_document(self, document_ids: list[int]) -> None:
+        """ Удаление записи по document_id """
+        if not document_ids:
+            return []
+
+        name = self._resolve_collection_name(collection_name=collection_name)
+
+        await self.qdrant_client.delete(
+            collection_name=name,
             points_selector=models.Filter(
                 must=[
                     models.FieldCondition(
                         key="document_id",
-                        match=models.MatchValue(value=document_id),
+                        match=models.MatchValue(value=document_ids),
                     )
                 ]
             ),
@@ -145,14 +172,16 @@ class QdrantRepository:
         response = await self.qdrant_client.get_collections()
         return [collection.name for collection in response.collections]
 
-    async def get_collection_info(self):
+    async def get_collection_info(self, collection_name: str | None = None) -> dict:
         """Возвращает информацию о выбранной коллекции """
+        name = self._resolve_collection_name(collection_name=collection_name)
+
         info = await self.qdrant_client.get_collection(
-            collection_name=self.collection_name,
+            collection_name=name,
         )
 
         return {
-            "name": self.collection_name,
+            "name": name,
             "status": str(info.status),
             "optimizer_status": str(info.optimizer_status),
             "points_count": info.points_count,
@@ -180,8 +209,10 @@ class QdrantRepository:
         if not 1 <= limit <= 100:
             raise ValueError("limit должен быть в диапазоне от 1 до 100")
 
+        name = self._resolve_collection_name(collection_name=collection_name)
+
         points, next_page_offset = await self.qdrant_client.scroll(
-            collection_name=collection_name,
+            collection_name=name,
             limit=limit,
             offset=offset,
             with_payload=True,

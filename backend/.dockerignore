@@ -6,6 +6,8 @@
 .vscode
 poetry.toml
 
+backend/alembic/versions/*
+
 # кэш и временные файлы
 **/__pycache__
 **/*.pyc
