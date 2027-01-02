@@ -6,17 +6,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from qdrant_client.http.exceptions import UnexpectedResponse
 
+from backend.agent.rag.dependencies import get_collection_by_name, create_collection
 from backend.core.models import RAGCollection
 from backend.agent.rag.repositories import QdrantRepository
 from backend.core import UserChecker
 from backend.core.database import get_db
+from backend.core.logging_settings import logger
 from backend.api.dependencies.vector_database import get_qdrant_repository
 from backend.api.schemas.vector_database import (CollectionResponse, CollectionsResponse,
                                                  CollectionInfoResponse, PointResponse,
                                                  PointsResponse, AddPointResponse, ActiveCollectionRequest,
                                                  ActiveCollectionResponse,
                                                  AddPointsRequest, AddPointsResponse, DeletePointsResponse,
-                                                 DeletePointsRequest)
+                                                 DeletePointsRequest, CreateCollectionRequest)
 
 
 router = APIRouter(prefix="/admin/qdrant", tags=["Admin | Qdrant"])
@@ -193,3 +195,80 @@ async def set_active_collection_view(
         collection_name=collection_in.collection_name,
         active=True,
     )
+
+
+@router.post("/create-collection", response_model=CollectionInfoResponse, status_code=status.HTTP_201_CREATED)
+async def create_collection_view(
+    collection_in: CreateCollectionRequest,
+    _: AdminUser,
+    db: AsyncSession = Depends(get_db),
+    repository: QdrantRepository = Depends(get_qdrant_repository),
+):
+    collection_name = collection_in.collection_name.strip()
+
+    if not collection_name:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Collection name cannot be empty",
+        )
+
+    # есть ли запись в PostgreSQL
+    db_collection = await get_collection_by_name(
+        collection_name=collection_name,
+        db=db,
+    )
+
+    # 2. Проверяем наличие коллекции в Qdrant
+    collections = await repository.get_collections()
+
+    if collection_name in collections:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Collection already exists in Qdrant",
+        )
+
+    # создаём коллекцию в Qdrant
+    try:
+        await repository.create_collection(
+            collection_name=collection_name,
+            distance=collection_in.distance.capitalize(),
+        )
+    except Exception:
+        logger.exception(f"Failed to create Qdrant collection: {collection_name}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create collection in Qdrant",
+        )
+
+    # регистрируем коллекцию в PostgreSQL, если записи ещё нет
+    if db_collection is None:
+        try:
+            db_collection = await create_collection(collection_name=collection_name, db=db)
+
+            db.add(db_collection)
+            await db.commit()
+
+        except Exception:
+            await db.rollback()
+
+            try:
+                await repository.qdrant_client.delete_collection(
+                    collection_name=collection_name,
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to compensate Qdrant collection creation: %s",
+                    collection_name,
+                )
+
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Collection was created in Qdrant, but registration in database failed",
+            )
+
+    # 5. Получаем полную информацию о коллекции
+    info = await repository.get_collection_info(
+        collection_name=collection_name,
+    )
+
+    return CollectionInfoResponse(**info)

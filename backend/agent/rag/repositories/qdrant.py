@@ -3,6 +3,7 @@ from qdrant_client import AsyncQdrantClient, models
 
 from backend.agent.rag.clients.embedding_client import EmbeddingClient
 from backend.agent.rag.dependencies import get_active_collection_name
+from backend.api.schemas.vector_database import QdrantDistanceType
 
 
 class QdrantRepository:
@@ -28,27 +29,32 @@ class QdrantRepository:
 
         return name
 
-    async def create_collection(self, distance: models.Distance = models.Distance.COSINE) -> dict:
-        """ Создание коллекции (таблицы)
+    async def create_collection(
+            self,
+            collection_name: str,
+            distance: QdrantDistanceType = QdrantDistanceType.COSINE,
+    ) -> dict:
+        """Создание коллекции."""
 
-        args:
-            distance - выбор алгоритма поиска близких по смыслу эмбеддингов
-        """
+        name = self._resolve_collection_name(collection_name)
+
         size = await self.embedding_client.get_embedding_size()
 
+        distance_type = models.Distance(distance)
+
         await self.qdrant_client.create_collection(
-            collection_name=self.collection_name,
+            collection_name=name,
             vectors_config=models.VectorParams(
                 size=size,
-                distance=distance,
+                distance=distance_type,
             ),
         )
 
         return {
-            "status": "success",
-            "collection_name": self.collection_name,
-            "size": size,
-            "distance": distance,
+            "name": name,
+            "status": "created",
+            "vector_size": size,
+            "distance": distance_type.value,
         }
 
     async def search(

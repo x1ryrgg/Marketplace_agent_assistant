@@ -20,19 +20,26 @@ async def get_active_collection_name(db: AsyncSession) -> str:
     return collection_name
 
 
-async def create_collection(db: AsyncSession, collection_name: str, active: bool = False) -> RAGCollection:
-    try:
-        collection = RAGCollection(
-            collection_name=collection_name,
-            active=active
+async def get_collection_by_name(
+    collection_name: str,
+    db: AsyncSession,
+) -> RAGCollection | None:
+    result = await db.execute(
+        select(RAGCollection).where(
+            RAGCollection.collection_name == collection_name
         )
+    )
 
-        db.add(collection)
-        await db.commit()
-        await db.refresh(collection)
+    return result.scalar_one_or_none()
 
-        return collection
 
-    except Exception:
-        await db.rollback()
-        raise
+async def create_collection(db: AsyncSession, collection_name: str, active: bool = False) -> RAGCollection:
+    collection = RAGCollection(
+        collection_name=collection_name,
+        active=active
+    )
+
+    db.add(collection)
+
+    return collection
+

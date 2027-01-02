@@ -1,8 +1,9 @@
-from typing import Any
+from enum import Enum
+from typing import Any, Optional, Annotated
 from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator, model_validator, EmailStr, ConfigDict
-from typing import Optional, Annotated
+from qdrant_client import models
 
 
 class CollectionResponse(BaseModel):
@@ -71,3 +72,15 @@ class ActiveCollectionRequest(BaseModel):
 class ActiveCollectionResponse(BaseModel):
     collection_name: str
     active: bool
+
+
+class QdrantDistanceType(str, Enum):
+    COSINE = "Cosine"
+    EUCLID = "Euclid"
+    DOT = "Dot"
+    MANHATTAN = "Manhattan"
+
+
+class CreateCollectionRequest(BaseModel):
+    collection_name: str = Field(min_length=1, max_length=255)
+    distance: QdrantDistanceType = Field(default=QdrantDistanceType.COSINE)
